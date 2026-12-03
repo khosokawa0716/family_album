@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 from typing import List
@@ -10,6 +10,7 @@ from models import Picture, User, Comment
 from schemas import CommentResponse, CommentCreateRequest, CommentUpdateRequest
 from dependencies import get_current_user
 from utils.url_signature import build_avatar_url
+from line_notify import send_line_broadcast, build_comment_notification_message
 
 router = APIRouter(prefix="/api", tags=["comments"])
 logger = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ def get_picture_comments(
 def post_picture_comment(
     picture_id: int,
     comment_request: CommentCreateRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -140,6 +142,16 @@ def post_picture_comment(
         comment_with_user = db.query(Comment).join(User).filter(Comment.id == comment.id).first()
 
         logger.info(f"Comment created: ID={comment.id}, User={current_user.id}, Picture={picture_id}")
+
+        message = build_comment_notification_message(
+            content=comment_request.content,
+            picture_title=picture.title,
+            user_name=current_user.user_name,
+            nickname=current_user.nickname,
+        )
+        # LINE通知はレスポンス返却後に実行し、送信の遅延・失敗がコメント投稿に影響しないようにする
+        background_tasks.add_task(send_line_broadcast, message)
+
         return CommentResponse.from_comment(comment_with_user)
 
     except Exception as e:

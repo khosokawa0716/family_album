@@ -45,6 +45,24 @@ def build_upload_notification_message(
     return "\n".join(lines)
 
 
+def build_comment_notification_message(
+    content: str,
+    picture_title: Optional[str],
+    user_name: Optional[str],
+    nickname: Optional[str],
+) -> str:
+    """コメント投稿時のLINE通知メッセージを組み立てる。"""
+    lines = ["新しいコメントが投稿されました"]
+
+    if picture_title and picture_title.strip():
+        lines.append(f"写真: {picture_title.strip()}")
+
+    lines.append(f"投稿者: {get_display_name(user_name, nickname)}")
+    lines.append(f"コメント: {content}")
+
+    return "\n".join(lines)
+
+
 async def send_line_broadcast(message: str) -> bool:
     """LINE公式アカウントの友だち全員にテキストメッセージをブロードキャスト送信する。
 

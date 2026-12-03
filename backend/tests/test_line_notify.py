@@ -10,7 +10,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
-from line_notify import send_line_broadcast, build_upload_notification_message, get_display_name
+from line_notify import (
+    send_line_broadcast,
+    build_upload_notification_message,
+    build_comment_notification_message,
+    get_display_name,
+)
 
 
 class TestSendLineBroadcast:
@@ -116,3 +121,26 @@ class TestBuildUploadNotificationMessage:
         )
 
         assert "http" not in message
+
+
+class TestBuildCommentNotificationMessage:
+    def test_includes_title_author_and_content(self):
+        message = build_comment_notification_message(
+            content="かわいい！",
+            picture_title="  運動会  ",
+            user_name="taro_yamada",
+            nickname="たろう",
+        )
+
+        assert message == "新しいコメントが投稿されました\n写真: 運動会\n投稿者: たろう\nコメント: かわいい！"
+
+    def test_omits_title_when_blank(self):
+        message = build_comment_notification_message(
+            content="いいね",
+            picture_title="   ",
+            user_name="taro_yamada",
+            nickname=None,
+        )
+
+        assert "写真:" not in message
+        assert "投稿者: taro_yamada" in message
