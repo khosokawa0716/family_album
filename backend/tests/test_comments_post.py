@@ -73,7 +73,7 @@ POST /api/pictures/:id/comments コメント投稿API のテスト
 - test_post_comment_concurrent_access: 同時アクセス時の整合性確認
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, AsyncMock, patch
 from fastapi.testclient import TestClient
 from datetime import datetime
 
@@ -936,5 +936,104 @@ def test_post_comment_concurrent_access():
         # 両方のコメントが正常に処理される（モックの為、同じ内容が返される）
         assert response1.json()["content"] == "Comment 1"
         assert response2.json()["content"] == "Comment 1"  # モックの為、同じ値
+    finally:
+        app.dependency_overrides.clear()
+
+# ========================
+# LINE通知
+# ========================
+
+def _setup_success_mocks(mock_broadcast_title="運動会"):
+    mock_user = MagicMock()
+    mock_user.id = 1
+    mock_user.family_id = 1
+    mock_user.user_name = "test_user"
+    mock_user.nickname = None
+
+    mock_picture = MagicMock()
+    mock_picture.id = 1
+    mock_picture.family_id = 1
+    mock_picture.status = 1
+    mock_picture.title = mock_broadcast_title
+
+    mock_comment = MagicMock()
+    mock_comment.id = 1
+    mock_comment.content = "Great photo!"
+    mock_comment.user_id = 1
+    mock_comment.picture_id = 1
+    mock_comment.is_deleted = 0
+    mock_comment.create_date = datetime(2024, 1, 1, 10, 0, 0)
+    mock_comment.update_date = datetime(2024, 1, 1, 10, 0, 0)
+    mock_comment.user.user_name = "test_user"
+    mock_comment.user.nickname = None
+
+    mock_db_session = MagicMock()
+    mock_picture_query = MagicMock()
+    mock_picture_query.filter.return_value.first.return_value = mock_picture
+    mock_comment_query = MagicMock()
+    mock_comment_query.join.return_value.filter.return_value.first.return_value = mock_comment
+
+    def query_side_effect(model):
+        if model.__name__ == 'Picture':
+            return mock_picture_query
+        if model.__name__ == 'Comment':
+            return mock_comment_query
+        return MagicMock()
+
+    mock_db_session.query.side_effect = query_side_effect
+
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    app.dependency_overrides[get_db] = lambda: mock_db_session
+    return mock_db_session
+
+
+def test_post_comment_sends_line_notification():
+    """コメント投稿成功時にLINE通知が送信される"""
+    client = TestClient(app)
+    _setup_success_mocks()
+
+    try:
+        with patch('routers.comments.send_line_broadcast', new_callable=AsyncMock, return_value=True) as mock_broadcast:
+            response = client.post("/api/pictures/1/comments", json={"content": "Great photo!"})
+
+        assert response.status_code == 201
+        mock_broadcast.assert_awaited_once()
+        message = mock_broadcast.await_args.args[0]
+        assert "新しいコメントが投稿されました" in message
+        assert "写真: 運動会" in message
+        assert "投稿者: test_user" in message
+        assert "コメント: Great photo!" in message
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_post_comment_succeeds_even_if_line_notification_fails():
+    """LINE通知が例外を出してもコメント投稿は201で成功し、ロールバックされない"""
+    client = TestClient(app, raise_server_exceptions=False)
+    mock_db_session = _setup_success_mocks()
+
+    try:
+        with patch('routers.comments.send_line_broadcast', new_callable=AsyncMock, side_effect=RuntimeError("boom")):
+            response = client.post("/api/pictures/1/comments", json={"content": "Great photo!"})
+
+        assert response.status_code == 201
+        mock_db_session.rollback.assert_not_called()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_post_comment_does_not_notify_on_404():
+    """写真が見つからない場合はLINE通知を送らない"""
+    client = TestClient(app)
+    mock_db_session = _setup_success_mocks()
+    mock_db_session.query.side_effect = None
+    mock_db_session.query.return_value.filter.return_value.first.return_value = None
+
+    try:
+        with patch('routers.comments.send_line_broadcast', new_callable=AsyncMock) as mock_broadcast:
+            response = client.post("/api/pictures/999/comments", json={"content": "Great photo!"})
+
+        assert response.status_code == 404
+        mock_broadcast.assert_not_awaited()
     finally:
         app.dependency_overrides.clear()
